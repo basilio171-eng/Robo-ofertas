@@ -24,7 +24,7 @@ jobs:
           CANAL: "@bugsepassagens"
         run: |
           python3 - <<'PY'
-          import os, json, re, time, html, urllib.request, urllib.parse
+          import os, json, re, time, html, urllib.request, urllib.parse, urllib.error
           import xml.etree.ElementTree as ET
           from email.utils import parsedate_to_datetime
 
@@ -39,6 +39,8 @@ jobs:
           JANELA_HORAS = 6
           ARQ = "postados.txt"
 
+          tk = os.environ.get("BOT_TOKEN", "")
+          print("Token carregado:", len(tk), "caracteres; tem dois-pontos:", ":" in tk, "; espacos:", tk != tk.strip())
           postados = set(open(ARQ).read().split()) if os.path.exists(ARQ) else set()
           primeira_vez = len(postados) == 0
           agora = time.time()
@@ -94,15 +96,18 @@ jobs:
           for ts, nome, titulo, link in novos:
               if enviados >= MAX_POR_RODADA:
                   break
-              texto = (f"<b>{emoji(titulo)}</b>\n\n{html.escape(titulo)}\n\n"
-                       f"🔗 <a href=\"{html.escape(link)}\">Ver a oferta</a>\n"
+              href = link.replace("&", "&amp;").replace('"', "&quot;")
+              texto = (f"<b>{emoji(titulo)}</b>\n\n{html.escape(titulo, quote=False)}\n\n"
+                       f"🔗 <a href=\"{href}\">Ver a oferta</a>\n"
                        f"📰 Via {nome}\n⏳ Corre que pode acabar")
               dados = urllib.parse.urlencode({
                   "chat_id": os.environ["CANAL"], "text": texto,
                   "parse_mode": "HTML", "disable_web_page_preview": "false"}).encode()
               try:
-                  r = urllib.request.urlopen(f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/sendMessage", dados, timeout=30)
+                  r = urllib.request.urlopen(f"https://api.telegram.org/bot{tk.strip()}/sendMessage", dados, timeout=30)
                   ok = json.load(r).get("ok")
+              except urllib.error.HTTPError as e:
+                  print("Erro ao postar:", e.code, e.read().decode(errors="ignore")); ok = False
               except Exception as e:
                   print("Erro ao postar:", e); ok = False
               if ok:
