@@ -1,0 +1,126 @@
+name: Robo de ofertas
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: robo
+  cancel-in-progress: false
+
+jobs:
+  postar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Buscar e postar ofertas
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CANAL: "@bugsepassagens"
+        run: |
+          python3 - <<'PY'
+          import os, json, re, time, html, urllib.request, urllib.parse
+          import xml.etree.ElementTree as ET
+          from email.utils import parsedate_to_datetime
+
+          FONTES = [
+              ("Melhores Destinos", "https://www.melhoresdestinos.com.br/feed"),
+              ("Passageiro de Primeira", "https://passageirodeprimeira.com/feed/"),
+          ]
+          BOAS = ["promo", "passage", "voo", "voos", "tarifa", "bug", "erro", "milhas",
+                  "r$", "%", "off", "ida e volta", "black friday", "desconto", "cupom", "pacote"]
+          RUINS = ["publicidade", "patrocinado", "revista", "elege", "fui conferir", "como funciona", "guia"]
+          MAX_POR_RODADA = 3
+          JANELA_HORAS = 6
+          ARQ = "postados.txt"
+
+          postados = set(open(ARQ).read().split()) if os.path.exists(ARQ) else set()
+          primeira_vez = len(postados) == 0
+          agora = time.time()
+
+          def baixar(url):
+              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (robo bugsepassagens)"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return r.read()
+
+          def eh_oferta(titulo, cats):
+              t = (titulo + " " + " ".join(cats)).lower()
+              if any(r in t for r in RUINS):
+                  return False
+              return any(b in t for b in BOAS)
+
+          def emoji(titulo):
+              t = titulo.lower()
+              if "bug" in t or "erro" in t: return "🐞 BUG"
+              if "milhas" in t or "pontos" in t: return "💳 MILHAS"
+              if "black" in t: return "🔥 BLACK FRIDAY"
+              return "✈️ OFERTA"
+
+          novos = []
+          vistos = set()
+          for nome, url in FONTES:
+              try:
+                  raiz = ET.fromstring(baixar(url))
+              except Exception as e:
+                  print("Falhou", nome, e); continue
+              for item in raiz.iter("item"):
+                  titulo = html.unescape((item.findtext("title") or "").strip())
+                  link = (item.findtext("link") or "").strip()
+                  cats = [c.text or "" for c in item.findall("category")]
+                  data = item.findtext("pubDate")
+                  if not titulo or not link or link in postados or link in vistos:
+                      continue
+                  try:
+                      ts = parsedate_to_datetime(data).timestamp()
+                  except Exception:
+                      ts = agora
+                  if agora - ts > JANELA_HORAS * 3600:
+                      postados.add(link); continue
+                  if not eh_oferta(titulo, cats):
+                      postados.add(link); continue
+                  vistos.add(link)
+                  novos.append((ts, nome, titulo, link))
+
+          novos.sort()
+          if primeira_vez:
+              novos = novos[-MAX_POR_RODADA:]
+
+          enviados = 0
+          for ts, nome, titulo, link in novos:
+              if enviados >= MAX_POR_RODADA:
+                  break
+              texto = (f"<b>{emoji(titulo)}</b>\n\n{html.escape(titulo)}\n\n"
+                       f"🔗 <a href=\"{html.escape(link)}\">Ver a oferta</a>\n"
+                       f"📰 Via {nome}\n⏳ Corre que pode acabar")
+              dados = urllib.parse.urlencode({
+                  "chat_id": os.environ["CANAL"], "text": texto,
+                  "parse_mode": "HTML", "disable_web_page_preview": "false"}).encode()
+              try:
+                  r = urllib.request.urlopen(f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/sendMessage", dados, timeout=30)
+                  ok = json.load(r).get("ok")
+              except Exception as e:
+                  print("Erro ao postar:", e); ok = False
+              if ok:
+                  postados.add(link); enviados += 1; print("Postado:", titulo)
+                  time.sleep(3)
+
+          for ts, nome, titulo, link in novos[enviados:]:
+              if agora - ts > 3 * 3600:
+                  postados.add(link)
+
+          open(ARQ, "w").write("\n".join(sorted(postados)))
+          print(f"Rodada ok: {enviados} oferta(s) postada(s).")
+          PY
+
+      - name: Salvar memoria do robo
+        run: |
+          git config user.name "robo"
+          git config user.email "robo@users.noreply.github.com"
+          git add postados.txt
+          git diff --cached --quiet || git commit -m "robo: atualiza postados"
+          git push
