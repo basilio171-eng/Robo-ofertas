@@ -2,7 +2,8 @@ name: Robo de ofertas
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "17 * * * *"
+    - cron: "47 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -15,15 +16,13 @@ concurrency:
 jobs:
   postar:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
 
-      - name: Buscar e postar ofertas
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CANAL: "@bugsepassagens"
+      - name: Preparar o robo
         run: |
-          python3 - <<'PY'
+          cat > /tmp/robo.py <<'PY'
           import os, json, re, time, html, urllib.request, urllib.parse, urllib.error
           import xml.etree.ElementTree as ET
           from email.utils import parsedate_to_datetime
@@ -122,10 +121,21 @@ jobs:
           print(f"Rodada ok: {enviados} oferta(s) postada(s).")
           PY
 
-      - name: Salvar memoria do robo
+      - name: Rodar a cada 15 min por 5h30
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CANAL: "@bugsepassagens"
         run: |
           git config user.name "robo"
           git config user.email "robo@users.noreply.github.com"
-          git add postados.txt
-          git diff --cached --quiet || git commit -m "robo: atualiza postados"
-          git push
+          fim=$(( $(date +%s) + 330*60 ))
+          while [ $(date +%s) -lt $fim ]; do
+            python3 /tmp/robo.py || echo "Rodada falhou, tento de novo em 15 min"
+            git add postados.txt
+            if ! git diff --cached --quiet; then
+              git commit -m "robo: atualiza postados"
+              git pull --rebase -q || true
+              git push || echo "Push falhou, tento na proxima"
+            fi
+            sleep 900
+          done
